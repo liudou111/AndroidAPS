@@ -9,6 +9,9 @@ on:
         default: '4.0.2'
         type: choice
         options:
+          # ── Development branches (beta) ─────────────────
+          # dev41 contains the Omnipod 5 beta driver (4.1.0-dev-a).
+          - dev41
           # ── 4.0.x (JDK 21) ──────────────────────────────
           - 4.0.2
           - 4.0.1
@@ -173,16 +176,21 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Fetch selected tag from upstream
+      - name: Fetch selected ref from upstream
         run: |
           git remote add upstream https://github.com/nightscout/AndroidAPS.git || true
-          git fetch upstream "refs/tags/${TAG_NAME}:refs/tags/${TAG_NAME}"
-          echo "✅ Tag ${TAG_NAME} fetched from upstream."
+          if [ "$TAG_NAME" = "dev41" ]; then
+            git fetch upstream "refs/heads/${TAG_NAME}:refs/remotes/upstream/${TAG_NAME}"
+            echo "✅ Branch ${TAG_NAME} fetched from upstream."
+          else
+            git fetch upstream "refs/tags/${TAG_NAME}:refs/tags/${TAG_NAME}"
+            echo "✅ Tag ${TAG_NAME} fetched from upstream."
+          fi
 
       - name: Determine JVM version from tag
         run: |
-          # jdk-map.json must be read before switching to the upstream tag,
-          # as the upstream tag does not contain this file.
+          # jdk-map.json must be read before switching to the upstream ref,
+          # as older upstream tags do not contain this file.
           JAVA_VERSION=$(jq -r '.default' .github/jdk-map.json)
           while IFS=$'\t' read -r pattern jdk; do
             if [[ "${TAG_NAME}" == $pattern ]]; then
@@ -197,10 +205,15 @@ jobs:
           echo "JAVA_VERSION=$JAVA_VERSION" >> "$GITHUB_ENV"
           echo "ℹ️ Tag ${TAG_NAME} → JDK $JAVA_VERSION (from jdk-map.json)"
 
-      - name: Switch to selected tag
+      - name: Switch to selected ref
         run: |
-          git checkout "refs/tags/${TAG_NAME}"
-          echo "✅ Checked out tag ${TAG_NAME}"
+          if [ "$TAG_NAME" = "dev41" ]; then
+            git checkout "refs/remotes/upstream/${TAG_NAME}"
+            echo "✅ Checked out branch ${TAG_NAME}"
+          else
+            git checkout "refs/tags/${TAG_NAME}"
+            echo "✅ Checked out tag ${TAG_NAME}"
+          fi
 
       - name: Set up JDK
         uses: actions/setup-java@v5
@@ -254,14 +267,23 @@ jobs:
           if [[ "$VARIANT_TYPE" == "debug" ]]; then VERSION_SUFFIX="${VERSION_SUFFIX}-debug"; fi
           echo "VERSION_SUFFIX=$VERSION_SUFFIX" >> "$GITHUB_ENV"
 
-          # Use the selected tag as the version identifier. A detached HEAD from
-          # `git checkout refs/tags/...` makes `git rev-parse --abbrev-ref HEAD`
-          # return "HEAD", so reading the branch name is not reliable here.
-          VERSION="${TAG_NAME}"
+          # Use the selected tag as the version identifier, except for dev41
+          # where the appVersion from Versions.kt (e.g. 4.1.0-dev-a) is clearer.
+          # A detached HEAD makes `git rev-parse --abbrev-ref HEAD` return "HEAD",
+          # so reading the branch name is not reliable here.
+          if [ "$TAG_NAME" = "dev41" ]; then
+            VERSION=$(grep 'val appVersion' buildSrc/src/main/kotlin/Versions.kt | awk -F '"' '{print $2}' || true)
+            if [ -z "$VERSION" ]; then
+              echo "❌ Could not read appVersion from Versions.kt"
+              exit 1
+            fi
+          else
+            VERSION="${TAG_NAME}"
+          fi
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           APP_VERSION=$(grep 'val appVersion' buildSrc/src/main/kotlin/Versions.kt | awk -F '"' '{print $2}' || true)
           if [ -n "$APP_VERSION" ] && [ "$APP_VERSION" != "$VERSION" ]; then
-            echo "⚠️ Tag $VERSION differs from Versions.kt appVersion $APP_VERSION; using tag name for output naming."
+            echo "⚠️ Version $VERSION differs from Versions.kt appVersion $APP_VERSION; using $VERSION for output naming."
           fi
 
           # Older tags (e.g. 3.0.x) do not define every flavor in :wear.
