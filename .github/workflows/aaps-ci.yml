@@ -478,6 +478,15 @@ jobs:
           print('✅ Registered SettingsBridgeContentProvider in AndroidManifest.xml')
           PY_EOF
 
+          # 4.0.2 app/build.gradle.kts aborts when isMaster() && !gitAllCommitted.
+          # Commit the patch to this ephemeral CI checkout (never pushed) so Gradle
+          # sees a clean tracked tree; untracked files are ignored by gitAllCommitted.
+          git config user.name "AAPS CI"
+          git config user.email "aaps-ci@local"
+          git add "$DEST" app/src/main/AndroidManifest.xml
+          git commit -m "Add SettingsBridgeContentProvider for watch companion apps"
+          echo "✅ Committed watch patch in local CI checkout"
+
           echo "✅ Applied 4.0.2-watch patch (SIBIO_APP is already native in 4.0.2)"
 
       - name: Set up JDK
