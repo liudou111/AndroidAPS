@@ -513,6 +513,21 @@ jobs:
           assert marker in s, 'RECEIVE_BOOT_COMPLETED permission not found'
           p.write_text(s.replace(marker, legacy + marker, 1), encoding='utf-8')
           print('✅ Added legacy Bluetooth/location permissions for API 28-30')
+          b = Path('app/build.gradle.kts')
+          s = b.read_text(encoding='utf-8')
+          marker = '    flavorDimensions += "standard"'
+          assert marker in s, 'flavorDimensions not found in app/build.gradle.kts'
+          v1 = (
+              '    // Enable v1 (JAR) signature alongside v2/v3 for custom watch ROM installers.\n'
+              '    signingConfigs {\n'
+              '        named("debug") {\n'
+              '            enableV1Signing = true\n'
+              '            enableV2Signing = true\n'
+              '        }\n'
+              '    }\n\n'
+          )
+          b.write_text(s.replace(marker, v1 + marker, 1), encoding='utf-8')
+          print('✅ Enabled v1+v2 signing for debug APK')
           PY_4001
           fi
 
@@ -521,7 +536,7 @@ jobs:
           # sees a clean tracked tree; untracked files are ignored by gitAllCommitted.
           git config user.name "AAPS CI"
           git config user.email "aaps-ci@local"
-          git add "$DEST" app/src/main/AndroidManifest.xml buildSrc/src/main/kotlin/Versions.kt
+          git add "$DEST" app/src/main/AndroidManifest.xml buildSrc/src/main/kotlin/Versions.kt app/build.gradle.kts
           git commit -m "Add SettingsBridgeContentProvider and watch compatibility patches"
           echo "✅ Committed watch patch in local CI checkout"
 
