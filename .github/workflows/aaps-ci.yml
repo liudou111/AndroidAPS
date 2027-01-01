@@ -483,37 +483,37 @@ jobs:
 
           if [ "$SOURCE_TAG" = "4.0.1" ]; then
             echo "🔧 Downgrading minSdk 31 → 28 for Android 9/10 Unisoc (展锐) watches"
-            python3 - << 'PY_4001'
-            from pathlib import Path
-            v = Path('buildSrc/src/main/kotlin/Versions.kt')
-            s = v.read_text(encoding='utf-8')
-            assert 'const val minSdk = 31' in s, 'minSdk line not found in Versions.kt'
-            v.write_text(s.replace('const val minSdk = 31', 'const val minSdk = 28', 1), encoding='utf-8')
-            print('✅ Versions.kt minSdk = 28')
+          python3 - << 'PY_4001'
+          from pathlib import Path
+          v = Path('buildSrc/src/main/kotlin/Versions.kt')
+          s = v.read_text(encoding='utf-8')
+          assert 'const val minSdk = 31' in s, 'minSdk line not found in Versions.kt'
+          v.write_text(s.replace('const val minSdk = 31', 'const val minSdk = 28', 1), encoding='utf-8')
+          print('✅ Versions.kt minSdk = 28')
 
-            p = Path('app/src/main/AndroidManifest.xml')
-            s = p.read_text(encoding='utf-8')
-            legacy = (
-                '    <!-- Android 9/10 (API 28-30) Bluetooth & location permissions; API 31+ uses BLUETOOTH_CONNECT/SCAN. -->\n'
-                '    <uses-permission\n'
-                '        android:name="android.permission.BLUETOOTH"\n'
-                '        android:maxSdkVersion="30" />\n'
-                '    <uses-permission\n'
-                '        android:name="android.permission.BLUETOOTH_ADMIN"\n'
-                '        android:maxSdkVersion="30" />\n'
-                '    <uses-permission\n'
-                '        android:name="android.permission.ACCESS_FINE_LOCATION"\n'
-                '        android:maxSdkVersion="30" />\n'
-                '    <uses-permission\n'
-                '        android:name="android.permission.ACCESS_COARSE_LOCATION"\n'
-                '        android:maxSdkVersion="30" />\n\n'
-                '    '
-            )
-            marker = '    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />'
-            assert marker in s, 'RECEIVE_BOOT_COMPLETED permission not found'
-            p.write_text(s.replace(marker, legacy + marker, 1), encoding='utf-8')
-            print('✅ Added legacy Bluetooth/location permissions for API 28-30')
-            PY_4001
+          p = Path('app/src/main/AndroidManifest.xml')
+          s = p.read_text(encoding='utf-8')
+          legacy = (
+              '    <!-- Android 9/10 (API 28-30) Bluetooth & location permissions; API 31+ uses BLUETOOTH_CONNECT/SCAN. -->\n'
+              '    <uses-permission\n'
+              '        android:name="android.permission.BLUETOOTH"\n'
+              '        android:maxSdkVersion="30" />\n'
+              '    <uses-permission\n'
+              '        android:name="android.permission.BLUETOOTH_ADMIN"\n'
+              '        android:maxSdkVersion="30" />\n'
+              '    <uses-permission\n'
+              '        android:name="android.permission.ACCESS_FINE_LOCATION"\n'
+              '        android:maxSdkVersion="30" />\n'
+              '    <uses-permission\n'
+              '        android:name="android.permission.ACCESS_COARSE_LOCATION"\n'
+              '        android:maxSdkVersion="30" />\n\n'
+              '    '
+          )
+          marker = '    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />'
+          assert marker in s, 'RECEIVE_BOOT_COMPLETED permission not found'
+          p.write_text(s.replace(marker, legacy + marker, 1), encoding='utf-8')
+          print('✅ Added legacy Bluetooth/location permissions for API 28-30')
+          PY_4001
           fi
 
           # 4.0.1 / 4.0.2 app/build.gradle.kts aborts when isMaster() && !gitAllCommitted.
