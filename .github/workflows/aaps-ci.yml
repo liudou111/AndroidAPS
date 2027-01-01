@@ -6,10 +6,13 @@ on:
       tagName:
         description: 'Select AAPS Version'
         required: true
-        default: '4.0.2-watch'
+        default: '4.0.1-watch'
         type: choice
         options:
-          # ── Watch builds (甜蜜守护 / 壹糖家) ──────────────
+          # ── Watch builds (甜蜜守护 / 壹糖家 / 展锐手表) ───
+          # 4.0.1 + minSdk 28 (Android 9) + SettingsBridgeContentProvider
+          # for installing the full phone app on Unisoc (展锐) watches.
+          - 4.0.1-watch
           # 4.0.2 + SettingsBridgeContentProvider for Hengyue companion apps.
           # Sibionics (硅基轻享) BG source is already native in 4.0.2 (SIBIO_APP).
           - 4.0.2-watch
@@ -88,8 +91,8 @@ jobs:
     timeout-minutes: 180
     env:
       TAG_NAME: ${{ inputs.tagName }}
-      # 4.0.2-watch builds the upstream 4.0.2 tag with an extra SettingsBridge provider.
-      SOURCE_TAG: ${{ inputs.tagName == '4.0.2-watch' && '4.0.2' || inputs.tagName }}
+      # *-watch builds an upstream tag with extra watch companion / compatibility patches.
+      SOURCE_TAG: ${{ inputs.tagName == '4.0.2-watch' && '4.0.2' || (inputs.tagName == '4.0.1-watch' && '4.0.1' || inputs.tagName) }}
       SELECTED_BUILD_VARIANT: ${{ inputs.buildVariant }}
     steps:
       - name: Decode Secrets Keystore Set to Env
@@ -222,10 +225,10 @@ jobs:
           fi
 
       - name: Apply watch SettingsBridge patch
-        if: ${{ inputs.tagName == '4.0.2-watch' }}
+        if: ${{ inputs.tagName == '4.0.2-watch' || inputs.tagName == '4.0.1-watch' }}
         run: |
           set -e
-          echo "🔧 Patching 4.0.2 for 甜蜜守护 watch (SettingsBridgeContentProvider)"
+          echo "🔧 Patching ${SOURCE_TAG} for 展锐 / 甜蜜守护 watch (SettingsBridgeContentProvider)"
 
           DEST="app/src/main/kotlin/app/aaps/providers/SettingsBridgeContentProvider.kt"
           mkdir -p "$(dirname "$DEST")"
@@ -478,16 +481,51 @@ jobs:
           print('✅ Registered SettingsBridgeContentProvider in AndroidManifest.xml')
           PY_EOF
 
-          # 4.0.2 app/build.gradle.kts aborts when isMaster() && !gitAllCommitted.
+          if [ "$SOURCE_TAG" = "4.0.1" ]; then
+            echo "🔧 Downgrading minSdk 31 → 28 for Android 9/10 Unisoc (展锐) watches"
+            python3 - << 'PY_4001'
+            from pathlib import Path
+            v = Path('buildSrc/src/main/kotlin/Versions.kt')
+            s = v.read_text(encoding='utf-8')
+            assert 'const val minSdk = 31' in s, 'minSdk line not found in Versions.kt'
+            v.write_text(s.replace('const val minSdk = 31', 'const val minSdk = 28', 1), encoding='utf-8')
+            print('✅ Versions.kt minSdk = 28')
+
+            p = Path('app/src/main/AndroidManifest.xml')
+            s = p.read_text(encoding='utf-8')
+            legacy = (
+                '    <!-- Android 9/10 (API 28-30) Bluetooth & location permissions; API 31+ uses BLUETOOTH_CONNECT/SCAN. -->\n'
+                '    <uses-permission\n'
+                '        android:name="android.permission.BLUETOOTH"\n'
+                '        android:maxSdkVersion="30" />\n'
+                '    <uses-permission\n'
+                '        android:name="android.permission.BLUETOOTH_ADMIN"\n'
+                '        android:maxSdkVersion="30" />\n'
+                '    <uses-permission\n'
+                '        android:name="android.permission.ACCESS_FINE_LOCATION"\n'
+                '        android:maxSdkVersion="30" />\n'
+                '    <uses-permission\n'
+                '        android:name="android.permission.ACCESS_COARSE_LOCATION"\n'
+                '        android:maxSdkVersion="30" />\n\n'
+                '    '
+            )
+            marker = '    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />'
+            assert marker in s, 'RECEIVE_BOOT_COMPLETED permission not found'
+            p.write_text(s.replace(marker, legacy + marker, 1), encoding='utf-8')
+            print('✅ Added legacy Bluetooth/location permissions for API 28-30')
+            PY_4001
+          fi
+
+          # 4.0.1 / 4.0.2 app/build.gradle.kts aborts when isMaster() && !gitAllCommitted.
           # Commit the patch to this ephemeral CI checkout (never pushed) so Gradle
           # sees a clean tracked tree; untracked files are ignored by gitAllCommitted.
           git config user.name "AAPS CI"
           git config user.email "aaps-ci@local"
-          git add "$DEST" app/src/main/AndroidManifest.xml
-          git commit -m "Add SettingsBridgeContentProvider for watch companion apps"
+          git add "$DEST" app/src/main/AndroidManifest.xml buildSrc/src/main/kotlin/Versions.kt
+          git commit -m "Add SettingsBridgeContentProvider and watch compatibility patches"
           echo "✅ Committed watch patch in local CI checkout"
 
-          echo "✅ Applied 4.0.2-watch patch (SIBIO_APP is already native in 4.0.2)"
+          echo "✅ Applied ${TAG_NAME} watch patch"
 
       - name: Set up JDK
         uses: actions/setup-java@v5
