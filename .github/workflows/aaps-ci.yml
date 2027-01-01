@@ -6,9 +6,13 @@ on:
       tagName:
         description: 'Select AAPS Version'
         required: true
-        default: '4.0.2'
+        default: '4.0.2-watch'
         type: choice
         options:
+          # ── Watch builds (甜蜜守护 / 壹糖家) ──────────────
+          # 4.0.2 + SettingsBridgeContentProvider for Hengyue companion apps.
+          # Sibionics (硅基轻享) BG source is already native in 4.0.2 (SIBIO_APP).
+          - 4.0.2-watch
           # ── Development branches (beta) ─────────────────
           # dev41 contains the Omnipod 5 beta driver (4.1.0-dev-a).
           - dev41
@@ -84,6 +88,8 @@ jobs:
     timeout-minutes: 180
     env:
       TAG_NAME: ${{ inputs.tagName }}
+      # 4.0.2-watch builds the upstream 4.0.2 tag with an extra SettingsBridge provider.
+      SOURCE_TAG: ${{ inputs.tagName == '4.0.2-watch' && '4.0.2' || inputs.tagName }}
       SELECTED_BUILD_VARIANT: ${{ inputs.buildVariant }}
     steps:
       - name: Decode Secrets Keystore Set to Env
@@ -179,12 +185,12 @@ jobs:
       - name: Fetch selected ref from upstream
         run: |
           git remote add upstream https://github.com/nightscout/AndroidAPS.git || true
-          if [ "$TAG_NAME" = "dev41" ]; then
-            git fetch upstream "refs/heads/${TAG_NAME}:refs/remotes/upstream/${TAG_NAME}"
-            echo "✅ Branch ${TAG_NAME} fetched from upstream."
+          if [ "$SOURCE_TAG" = "dev41" ]; then
+            git fetch upstream "refs/heads/${SOURCE_TAG}:refs/remotes/upstream/${SOURCE_TAG}"
+            echo "✅ Branch ${SOURCE_TAG} fetched from upstream."
           else
-            git fetch upstream "refs/tags/${TAG_NAME}:refs/tags/${TAG_NAME}"
-            echo "✅ Tag ${TAG_NAME} fetched from upstream."
+            git fetch upstream "refs/tags/${SOURCE_TAG}:refs/tags/${SOURCE_TAG}"
+            echo "✅ Tag ${SOURCE_TAG} fetched from upstream."
           fi
 
       - name: Determine JVM version from tag
@@ -193,7 +199,7 @@ jobs:
           # as older upstream tags do not contain this file.
           JAVA_VERSION=$(jq -r '.default' .github/jdk-map.json)
           while IFS=$'\t' read -r pattern jdk; do
-            if [[ "${TAG_NAME}" == $pattern ]]; then
+            if [[ "${SOURCE_TAG}" == $pattern ]]; then
               JAVA_VERSION="$jdk"
               break
             fi
@@ -203,17 +209,276 @@ jobs:
             exit 1
           fi
           echo "JAVA_VERSION=$JAVA_VERSION" >> "$GITHUB_ENV"
-          echo "ℹ️ Tag ${TAG_NAME} → JDK $JAVA_VERSION (from jdk-map.json)"
+          echo "ℹ️ Tag ${SOURCE_TAG} → JDK $JAVA_VERSION (from jdk-map.json)"
 
       - name: Switch to selected ref
         run: |
-          if [ "$TAG_NAME" = "dev41" ]; then
-            git checkout "refs/remotes/upstream/${TAG_NAME}"
-            echo "✅ Checked out branch ${TAG_NAME}"
+          if [ "$SOURCE_TAG" = "dev41" ]; then
+            git checkout "refs/remotes/upstream/${SOURCE_TAG}"
+            echo "✅ Checked out branch ${SOURCE_TAG}"
           else
-            git checkout "refs/tags/${TAG_NAME}"
-            echo "✅ Checked out tag ${TAG_NAME}"
+            git checkout "refs/tags/${SOURCE_TAG}"
+            echo "✅ Checked out tag ${SOURCE_TAG}"
           fi
+
+      - name: Apply watch SettingsBridge patch
+        if: ${{ inputs.tagName == '4.0.2-watch' }}
+        run: |
+          set -e
+          echo "🔧 Patching 4.0.2 for 甜蜜守护 watch (SettingsBridgeContentProvider)"
+
+          DEST="app/src/main/kotlin/app/aaps/providers/SettingsBridgeContentProvider.kt"
+          mkdir -p "$(dirname "$DEST")"
+          cat > "$DEST" << 'KOTLIN_EOF'
+          package app.aaps.providers
+
+          import android.content.ContentProvider
+          import android.content.ContentValues
+          import android.database.Cursor
+          import android.database.MatrixCursor
+          import android.net.Uri
+          import android.os.Binder
+          import android.os.Bundle
+          import android.os.ParcelFileDescriptor
+          import java.io.File
+          import java.io.FileInputStream
+          import java.io.FileOutputStream
+          import java.util.UUID
+          import java.util.concurrent.ConcurrentHashMap
+          import java.util.zip.ZipEntry
+          import java.util.zip.ZipOutputStream
+
+          /**
+           * Clean-room reimplementation of the SettingsBridge ContentProvider protocol used by
+           * Hengyue / 壹糖家 / 甜蜜守护 companion apps. Only those packages are authorized.
+           *
+           * Authority: ${applicationId}.settingsbridge
+           * URI:       content://${applicationId}.settingsbridge/<kind>/<token>
+           * Methods:   exportSettings, prepareImport, commitImport, downloadConfig, cleanup
+           */
+          class SettingsBridgeContentProvider : ContentProvider() {
+
+              companion object {
+                  private const val KIND_EXPORT = "export"
+                  private const val KIND_IMPORT = "import"
+                  private const val KIND_CONFIG = "config"
+                  private const val TOKEN_TTL_MS = 30L * 60L * 1000L
+                  private val ALLOWED_PACKAGES = setOf(
+                      "com.hengyue.ytjw",
+                      "com.hengyue.ytj",
+                      "com.hengyue.mednovo"
+                  )
+                  private val tokens = ConcurrentHashMap<String, Long>()
+              }
+
+              private fun baseDir(): File = File(context!!.filesDir, "settingsbridge").apply { mkdirs() }
+              private fun kindDir(kind: String): File = File(baseDir(), kind).apply { mkdirs() }
+
+              private fun isAuthorizedCaller(): Boolean {
+                  val ctx = context ?: return false
+                  val packages = ctx.packageManager.getPackagesForUid(Binder.getCallingUid()) ?: return false
+                  return packages.any { it in ALLOWED_PACKAGES }
+              }
+
+              private fun newToken(): String {
+                  val token = UUID.randomUUID().toString()
+                  tokens[token] = System.currentTimeMillis()
+                  return token
+              }
+
+              private fun validToken(token: String?): Boolean {
+                  if (token.isNullOrEmpty()) return false
+                  val issued = tokens[token] ?: return false
+                  if (System.currentTimeMillis() - issued > TOKEN_TTL_MS) {
+                      tokens.remove(token)
+                      return false
+                  }
+                  return true
+              }
+
+              private fun bridgeUri(kind: String, token: String): String =
+                  Uri.Builder()
+                      .scheme("content")
+                      .authority("${context!!.packageName}.settingsbridge")
+                      .appendPath(kind)
+                      .appendPath(token)
+                      .build()
+                      .toString()
+
+              private fun result(success: Boolean, message: String): Bundle = Bundle().apply {
+                  putBoolean("success", success)
+                  putString("message", message)
+                  if (!success) putString("error", message)
+              }
+
+              override fun onCreate(): Boolean {
+                  cleanupExpiredFiles()
+                  return true
+              }
+
+              override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
+                  if (!isAuthorizedCaller()) return result(false, "SettingsBridgeContentProvider unauthorized caller for method=$method")
+                  cleanupExpiredFiles()
+                  return when (method) {
+                      "exportSettings" -> exportSettings(extras)
+                      "prepareImport" -> prepareImport()
+                      "commitImport" -> commitImport(extras)
+                      "downloadConfig" -> downloadConfig(extras)
+                      "cleanup" -> cleanup(extras)
+                      else -> result(false, "unsupported method: $method")
+                  }
+              }
+
+              /** Export current AAPS shared_prefs as a zip under the export bridge directory. */
+              private fun exportSettings(extras: Bundle?): Bundle {
+                  val token = newToken()
+                  val dir = kindDir(KIND_EXPORT)
+                  val zipName = "$token.zip"
+                  val zipFile = File(dir, zipName)
+                  return try {
+                      val prefsDir = File(context!!.dataDir, "shared_prefs")
+                      val xmlFiles = prefsDir.listFiles { f -> f.isFile && f.name.endsWith(".xml") }?.toList().orEmpty()
+                      if (xmlFiles.isEmpty()) return result(false, "AAPS shared_prefs directory not available")
+                      ZipOutputStream(FileOutputStream(zipFile)).use { zos ->
+                          for (f in xmlFiles) {
+                              zos.putNextEntry(ZipEntry(f.name))
+                              FileInputStream(f).use { it.copyTo(zos) }
+                              zos.closeEntry()
+                          }
+                      }
+                      Bundle().apply {
+                          putBoolean("success", true)
+                          putString("message", "Exported ${xmlFiles.size} preference files")
+                          putString("token", token)
+                          putString("fileName", zipName)
+                          putString("uri", bridgeUri(KIND_EXPORT, token))
+                      }
+                  } catch (e: Exception) {
+                      zipFile.delete()
+                      result(false, "exportSettings failed: ${e.message}")
+                  }
+              }
+
+              /** Reserve an import token and URI that the companion app can write to via openFile(). */
+              private fun prepareImport(): Bundle {
+                  val token = newToken()
+                  val dir = File(kindDir(KIND_IMPORT), token).apply { mkdirs() }
+                  return Bundle().apply {
+                      putBoolean("success", true)
+                      putString("message", "Import prepared")
+                      putString("token", token)
+                      putString("uri", bridgeUri(KIND_IMPORT, token))
+                      putString("directory", dir.absolutePath)
+                  }
+              }
+
+              /** Stage imported files into AAPS-accessible storage without overwriting live settings. */
+              private fun commitImport(extras: Bundle?): Bundle {
+                  val token = extras?.getString("token")
+                  if (!validToken(token)) return result(false, "missing or expired import token")
+                  val importDir = File(kindDir(KIND_IMPORT), token!!)
+                  val files = importDir.listFiles()?.filter { it.isFile }.orEmpty()
+                  if (files.isEmpty()) return result(false, "no imported file for token $token")
+                  val pendingDir = File(baseDir(), "pending_import").apply { mkdirs() }
+                  return try {
+                      for (f in files) f.copyTo(File(pendingDir, f.name), overwrite = true)
+                      result(true, "Staged ${files.size} file(s) for import: ${files.joinToString { it.name }}")
+                  } catch (e: Exception) {
+                      result(false, "commitImport failed: ${e.message}")
+                  }
+              }
+
+              /** Download a configuration file from an https URL into the config bridge directory. */
+              private fun downloadConfig(extras: Bundle?): Bundle {
+                  val urlStr = extras?.getString("url") ?: return result(false, "missing url")
+                  if (!urlStr.startsWith("https://")) return result(false, "only https URLs are allowed")
+                  val token = newToken()
+                  val dir = kindDir(KIND_CONFIG)
+                  val name = (extras.getString("fileName") ?: "config-${token}.json")
+                      .replace("/", "_").replace("\\", "_")
+                  val target = File(dir, name)
+                  return try {
+                      java.net.URL(urlStr).openStream().use { input ->
+                          FileOutputStream(target).use { input.copyTo(it) }
+                      }
+                      Bundle().apply {
+                          putBoolean("success", true)
+                          putString("message", "Downloaded config")
+                          putString("token", token)
+                          putString("fileName", name)
+                          putString("uri", bridgeUri(KIND_CONFIG, name))
+                      }
+                  } catch (e: Exception) {
+                      target.delete()
+                      result(false, "downloadConfig failed: ${e.message}")
+                  }
+              }
+
+              private fun cleanup(extras: Bundle?): Bundle {
+                  cleanupExpiredFiles()
+                  return result(true, "cleanup done")
+              }
+
+              private fun cleanupExpiredFiles() {
+                  val now = System.currentTimeMillis()
+                  tokens.entries.removeIf { now - it.value > TOKEN_TTL_MS }
+                  for (kind in listOf(KIND_EXPORT, KIND_IMPORT, KIND_CONFIG)) {
+                      val dir = File(baseDir(), kind)
+                      val children = dir.listFiles() ?: continue
+                      for (child in children) {
+                          if (now - child.lastModified() > TOKEN_TTL_MS) child.deleteRecursively()
+                      }
+                  }
+              }
+
+              override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor? {
+                  if (!isAuthorizedCaller()) return null
+                  val parts = uri.pathSegments
+                  if (parts.size != 2) return null
+                  val (kind, tokenOrName) = parts
+                  if (kind !in setOf(KIND_EXPORT, KIND_IMPORT, KIND_CONFIG)) return null
+                  if (kind != KIND_CONFIG && !validToken(tokenOrName)) return null
+                  val file = when (kind) {
+                      KIND_EXPORT -> File(kindDir(kind), "$tokenOrName.zip")
+                      KIND_IMPORT -> File(kindDir(kind), tokenOrName)
+                      else -> File(kindDir(kind), tokenOrName)
+                  }
+                  if (!file.exists()) {
+                      if (!mode.startsWith("w")) return null
+                      file.parentFile?.mkdirs()
+                      file.createNewFile()
+                  }
+                  return ParcelFileDescriptor.open(file, ParcelFileDescriptor.parseMode(mode))
+              }
+
+              override fun getType(uri: Uri): String = "application/octet-stream"
+              override fun query(uri: Uri, projection: Array<String>?, selection: String?, selectionArgs: Array<String>?, sortOrder: String?): Cursor? =
+                  MatrixCursor(arrayOf("_id"))
+              override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+              override fun delete(uri: Uri, selection: String?, selectionArgs: Array<String>?): Int = 0
+              override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<String>?): Int = 0
+          }
+          KOTLIN_EOF
+
+          python3 - << 'PY_EOF'
+          from pathlib import Path
+          p = Path('app/src/main/AndroidManifest.xml')
+          s = p.read_text(encoding='utf-8')
+          marker = '        <provider\n            android:name="androidx.core.content.FileProvider"'
+          assert marker in s, 'FileProvider declaration not found in AndroidManifest.xml'
+          bridge = (
+              '        <!-- Settings bridge for 甜蜜守护 / 壹糖家 companion apps (whitelist-restricted). -->\n'
+              '        <provider\n'
+              '            android:name="app.aaps.providers.SettingsBridgeContentProvider"\n'
+              '            android:authorities="${applicationId}.settingsbridge"\n'
+              '            android:exported="true" />\n\n'
+              '        '
+          )
+          p.write_text(s.replace(marker, bridge + marker, 1), encoding='utf-8')
+          print('✅ Registered SettingsBridgeContentProvider in AndroidManifest.xml')
+          PY_EOF
+
+          echo "✅ Applied 4.0.2-watch patch (SIBIO_APP is already native in 4.0.2)"
 
       - name: Set up JDK
         uses: actions/setup-java@v5
@@ -265,20 +530,21 @@ jobs:
           VERSION_SUFFIX=""
           if [[ "$VARIANT_FLAVOR" != "full" ]]; then VERSION_SUFFIX="-${VARIANT_FLAVOR}"; fi
           if [[ "$VARIANT_TYPE" == "debug" ]]; then VERSION_SUFFIX="${VERSION_SUFFIX}-debug"; fi
+          if [[ "$TAG_NAME" == *-watch ]]; then VERSION_SUFFIX="${VERSION_SUFFIX}-watch"; fi
           echo "VERSION_SUFFIX=$VERSION_SUFFIX" >> "$GITHUB_ENV"
 
           # Use the selected tag as the version identifier, except for dev41
           # where the appVersion from Versions.kt (e.g. 4.1.0-dev-a) is clearer.
           # A detached HEAD makes `git rev-parse --abbrev-ref HEAD` return "HEAD",
           # so reading the branch name is not reliable here.
-          if [ "$TAG_NAME" = "dev41" ]; then
+          if [ "$SOURCE_TAG" = "dev41" ]; then
             VERSION=$(grep 'val appVersion' buildSrc/src/main/kotlin/Versions.kt | awk -F '"' '{print $2}' || true)
             if [ -z "$VERSION" ]; then
               echo "❌ Could not read appVersion from Versions.kt"
               exit 1
             fi
           else
-            VERSION="${TAG_NAME}"
+            VERSION="${SOURCE_TAG}"
           fi
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           APP_VERSION=$(grep 'val appVersion' buildSrc/src/main/kotlin/Versions.kt | awk -F '"' '{print $2}' || true)
